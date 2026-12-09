@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   Lock,
   LogOut,
   MapPin,
   ShieldCheck,
   ShoppingBag,
+  Trash2,
   User as UserIcon,
   UserPlus,
   X,
@@ -36,6 +38,8 @@ export function ProfileView() {
     registerCustomerWithGoogle,
     signOutUser,
     updateUserProfile,
+    exportPersonalData,
+    erasePersonalData,
     setActiveView,
   } = useStore();
 
@@ -60,6 +64,8 @@ export function ProfileView() {
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [confirmErase, setConfirmErase] = useState(false);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
 
   useEffect(() => {
     if (firebaseUser) {
@@ -139,6 +145,11 @@ export function ProfileView() {
       setValidationError('Alamat pengiriman minimal 8 karakter.');
       return;
     }
+    const cleanPostal = postalCode.trim().replace(/\D/g, '');
+    if (cleanPostal && !/^\d{5}$/.test(cleanPostal)) {
+      setValidationError('Kode pos harus terdiri dari 5 digit angka.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -146,13 +157,43 @@ export function ProfileView() {
         whatsapp: whatsapp.trim(),
         cityId,
         address: address.trim(),
-        postalCode: postalCode.trim(),
+        postalCode: cleanPostal,
         notes: notes.trim(),
       });
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 3000);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleExportData = async () => {
+    setPrivacyBusy(true);
+    try {
+      const exported = await exportPersonalData();
+      const blob = new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `koharu-data-pribadi-${profile.uid.slice(0, 8)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
+
+  const handleErasePii = async () => {
+    setPrivacyBusy(true);
+    try {
+      await erasePersonalData();
+      setWhatsapp('');
+      setAddress('');
+      setPostalCode('');
+      setNotes('');
+      setConfirmErase(false);
+    } finally {
+      setPrivacyBusy(false);
     }
   };
 
@@ -420,11 +461,18 @@ export function ProfileView() {
                 </button>
               </div>
               {legalModal === 'privacy' ? (
-                <p className="text-sm text-[#6E5D63] leading-relaxed">
-                  Koharu Atelier menjaga kerahasiaan nama, alamat pengiriman, serta nomor WhatsApp
-                  Anda. Informasi tersebut hanya digunakan untuk memproses pesanan, mengirim kabar
-                  resi, dan memudahkan Anda saat berbelanja kembali.
-                </p>
+                <div className="space-y-2.5 text-sm text-[#6E5D63] leading-relaxed">
+                  <p>
+                    Koharu Atelier menjaga kerahasiaan nama, alamat pengiriman, serta nomor WhatsApp
+                    Anda sesuai prinsip minimisasi data dan UU No. 27 Tahun 2022 tentang Pelindungan
+                    Data Pribadi (UU PDP).
+                  </p>
+                  <p className="text-xs">
+                    Data pribadi hanya digunakan untuk pemrosesan pesanan, pengiriman resi, dan
+                    layanan pelanggan. Anda berhak mengunduh atau menghapus data alamat/WhatsApp
+                    terenkripsi kapan saja melalui halaman Profil Saya.
+                  </p>
+                </div>
               ) : (
                 <p className="text-sm text-[#6E5D63] leading-relaxed">
                   Setiap pesanan yang telah terbayar akan dikemas di Atelier Bandung dan dikirim
@@ -537,9 +585,42 @@ export function ProfileView() {
               Alamat rumah, nomor WhatsApp, serta catatan pengiriman Anda dilindungi secara
               otomatis agar hanya dapat diakses oleh akun Anda sendiri saat berbelanja.
             </p>
-            <div className="pt-2 border-t border-[#F4E6EA] flex items-center gap-2 text-xs font-medium text-[#3E6B53]">
-              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Perlindungan privasi aktif</span>
+            <div className="pt-2 border-t border-[#F4E6EA] space-y-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-[#3E6B53]">
+                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Perlindungan privasi &amp; hak UU PDP aktif</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={privacyBusy}
+                  onClick={() => void handleExportData()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#2D2226] bg-[#FFFBF9] border border-[#EFE0E4] hover:bg-[#FDF2F4] rounded-xl transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Unduh Data (JSON)</span>
+                </button>
+                {!confirmErase ? (
+                  <button
+                    type="button"
+                    disabled={privacyBusy}
+                    onClick={() => setConfirmErase(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#A63F5B] bg-[#FDF2F4] hover:bg-[#F8E5EA] rounded-xl transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Hapus Data Alamat</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={privacyBusy}
+                    onClick={() => void handleErasePii()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#A63F5B] hover:bg-[#8E334C] rounded-xl transition-colors cursor-pointer"
+                  >
+                    <span>Konfirmasi Hapus PII</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </aside>

@@ -41,6 +41,31 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
+    function isSafeImageUrl(url) {
+      return isStr(url, 5, 300)
+        && url.matches('^(/src/assets/images/|/assets/|https://).+$');
+    }
+
+    function isValidOrderItem(item) {
+      return item is map
+        && item.keys().hasAll(['productId', 'name', 'size', 'quantity', 'unitPrice', 'imageUrl'])
+        && item.keys().hasOnly(['productId', 'name', 'size', 'quantity', 'unitPrice', 'imageUrl'])
+        && isValidId(item.productId)
+        && isStr(item.name, 2, 140)
+        && isStr(item.size, 1, 16)
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 20
+        && item.unitPrice is number && item.unitPrice >= 1000 && item.unitPrice <= 50000000
+        && isSafeImageUrl(item.imageUrl);
+    }
+
+    function isValidAdminOrderTransition(fromStatus, toStatus) {
+      return (fromStatus == toStatus)
+        || (fromStatus == 'pending_payment' && toStatus in ['paid', 'cancelled'])
+        || (fromStatus == 'paid' && toStatus in ['processing', 'cancelled'])
+        || (fromStatus == 'processing' && toStatus in ['shipped', 'cancelled'])
+        || (fromStatus == 'shipped' && toStatus in ['delivered', 'cancelled']);
+    }
+
     // --- Entity Validation Blueprints (Pillar 2) ---
     function isValidProduct(data) {
       return data.keys().hasAll([
@@ -58,14 +83,14 @@ service cloud.firestore {
         && data.slug.matches('^[a-z0-9\\-]+$')
         && data.category in ['Outerwear', 'Atasan', 'Bawahan', 'Dress', 'Setelan']
         && data.seasonalCollection in ['Sakura Spring', 'Autumn Kimono', 'Summer Linen Look']
-        && data.price is number && data.price >= 0 && data.price <= 50000000
-        && data.stock is number && data.stock >= 0 && data.stock <= 100000
-        && data.weightGrams is number && data.weightGrams >= 50 && data.weightGrams <= 50000
+        && data.price is number && data.price >= 1000 && data.price <= 50000000
+        && data.stock is int && data.stock >= 0 && data.stock <= 100000
+        && data.weightGrams is int && data.weightGrams >= 50 && data.weightGrams <= 50000
         && isStr(data.fabric, 2, 120)
         && isStr(data.description, 10, 800)
-        && isStr(data.imageUrl, 5, 300)
+        && isSafeImageUrl(data.imageUrl)
         && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 8
-        && data.sizes[0] is string && data.sizes[0].size() <= 16
+        && data.sizes[0] is string && data.sizes[0].size() >= 1 && data.sizes[0].size() <= 16
         && isStr(data.colorName, 2, 60)
         && isStr(data.colorHex, 7, 7) && data.colorHex.matches('^#[0-9A-Fa-f]{6}$')
         && data.featured is bool
@@ -80,6 +105,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && isStr(data.displayName, 2, 80)
         && isStr(data.photoUrl, 0, 400)
+        && (data.photoUrl == '' || data.photoUrl.matches('^https://.+$'))
         && data.memberTier in ['Sakura Member', 'Hanami VIP']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -91,8 +117,8 @@ service cloud.firestore {
         && data.uid == userId
         && isValidId(data.uid)
         && isStr(data.encryptedPayload, 16, 4000)
-        && isStr(data.encryptionIv, 12, 64)
-        && data.encryptionAlgo == 'AES-256-GCM'
+        && isStr(data.encryptionIv, 12, 128)
+        && data.encryptionAlgo in ['AES-256-GCM', 'AES-256-GCM-V2']
         && isStr(data.cityId, 2, 64)
         && data.updatedAt is timestamp;
     }
@@ -116,20 +142,24 @@ service cloud.firestore {
         && isValidId(data.userId)
         && isStr(data.customerName, 2, 100)
         && isStr(data.encryptedContact, 16, 4000)
-        && isStr(data.encryptionIv, 12, 64)
+        && isStr(data.encryptionIv, 12, 128)
         && isStr(data.destinationCity, 2, 100)
         && isStr(data.courierName, 2, 60)
         && isStr(data.courierService, 2, 80)
         && data.shippingCost is number && data.shippingCost >= 0 && data.shippingCost <= 10000000
         && data.subtotal is number && data.subtotal >= 1000 && data.subtotal <= 500000000
         && data.totalAmount is number && data.totalAmount >= 1000 && data.totalAmount <= 500000000
-        && data.totalWeightGrams is number && data.totalWeightGrams >= 50 && data.totalWeightGrams <= 100000
+        && data.totalWeightGrams is int && data.totalWeightGrams >= 50 && data.totalWeightGrams <= 100000
         && data.paymentMethod in ['QRIS', 'Virtual Account BCA', 'Virtual Account Mandiri', 'Kartu Kredit Terenkripsi']
         && data.paymentStatus in ['menunggu', 'terverifikasi', 'gagal']
         && data.orderStatus in ['pending_payment', 'paid', 'processing', 'shipped', 'delivered', 'cancelled']
         && isStr(data.trackingNumber, 0, 64)
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
-        && data.items[0] is map
+        && isValidOrderItem(data.items[0])
+        && (data.items.size() < 2 || isValidOrderItem(data.items[1]))
+        && (data.items.size() < 3 || isValidOrderItem(data.items[2]))
+        && (data.items.size() < 4 || isValidOrderItem(data.items[3]))
+        && (data.items.size() < 5 || isValidOrderItem(data.items[4]))
         && data.whatsappLogs is list && data.whatsappLogs.size() <= 15
         && (data.whatsappLogs.size() == 0 || data.whatsappLogs[0] is map)
         && data.createdAt is timestamp
@@ -159,10 +189,22 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // --- Admin Registry ---
+    // --- Admin Registry (Read-only for verified owner) ---
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
       allow list, write: if false;
+    }
+
+    // --- Server-Managed Security Audit Logs & Payment Ledger ---
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /paymentLedger/{txId} {
+      allow get: if isValidId(txId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow write: if false;
     }
 
     // --- Storefront Products Catalog ---
@@ -230,6 +272,8 @@ service cloud.firestore {
     }
 
     // --- Orders & Real-Time Shipment Tracking ---
+    // Clients can ONLY create orders in pending_payment/menunggu state.
+    // Payment verification & status progression to 'paid' MUST come from trusted Admin/Backend.
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
@@ -237,7 +281,10 @@ service cloud.firestore {
         && isValidId(orderId)
         && isValidOrder(incoming())
         && incoming().userId == request.auth.uid
-        && incoming().orderStatus in ['pending_payment', 'paid']
+        && incoming().orderStatus == 'pending_payment'
+        && incoming().paymentStatus == 'menunggu'
+        && incoming().trackingNumber == ''
+        && incoming().whatsappLogs.size() <= 1
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
@@ -248,22 +295,24 @@ service cloud.firestore {
         && incoming().subtotal == existing().subtotal
         && incoming().shippingCost == existing().shippingCost
         && incoming().totalAmount == existing().totalAmount
+        && incoming().items == existing().items
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (
             isAdmin()
+            && isValidAdminOrderTransition(existing().orderStatus, incoming().orderStatus)
             && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'paymentStatus', 'trackingNumber', 'whatsappLogs', 'updatedAt'])
           ) || (
             existing().userId == request.auth.uid
             && existing().orderStatus == 'shipped'
             && incoming().orderStatus == 'delivered'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'whatsappLogs', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
           ) || (
             existing().userId == request.auth.uid
             && existing().orderStatus == 'pending_payment'
             && incoming().orderStatus == 'cancelled'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'whatsappLogs', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
           )
         );
       allow delete: if false;
@@ -277,6 +326,8 @@ service cloud.firestore {
         && isValidId(threadId)
         && isValidChatThread(incoming())
         && incoming().userId == request.auth.uid
+        && incoming().unreadByAdmin == true
+        && incoming().unreadByUser == false
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
@@ -291,6 +342,8 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'unreadByAdmin', 'unreadByUser', 'updatedAt'])
           ) || (
             existing().userId == request.auth.uid
+            && incoming().unreadByAdmin == true
+            && incoming().unreadByUser == false
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'unreadByAdmin', 'unreadByUser', 'updatedAt'])
           )
         );

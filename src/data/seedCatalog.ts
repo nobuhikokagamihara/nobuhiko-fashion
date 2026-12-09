@@ -248,11 +248,6 @@ export const SEED_ORDERS: Order[] = [
     customerName: 'Ayu Prameswari',
     encryptedContact: 'AES256GCM::c2VjdXJlLWRlbW8tcGF5bG9hZC1lbmNyeXB0ZWQ=',
     encryptionIv: 'khrDemoIv96Bit01',
-    decryptedPreview: {
-      phone: '081234567890',
-      address: 'Jl. Kemang Raya No. 18, Jakarta Selatan',
-      postalCode: '12730',
-    },
     destinationCity: 'Jakarta Selatan, DKI Jakarta',
     courierName: 'SiCepat',
     courierService: 'SiCepat BEST (Besok Sampai)',
@@ -287,7 +282,6 @@ export const SEED_ORDERS: Order[] = [
         id: 'wa-1',
         status: 'paid',
         recipientMasked: '0812••••7890',
-        recipientRaw: '6281234567890',
         message:
           'Halo Ayu Prameswari, pembayaran QRIS untuk pesanan KHR-2612-8841 sebesar Rp 652.000 telah terverifikasi. Terima kasih telah berbelanja di Koharu Atelier.',
         sentAt: '2026-12-07T09:15:00.000Z',
@@ -297,7 +291,6 @@ export const SEED_ORDERS: Order[] = [
         id: 'wa-2',
         status: 'processing',
         recipientMasked: '0812••••7890',
-        recipientRaw: '6281234567890',
         message:
           'Pesanan KHR-2612-8841 sedang dikemas dengan kertas tisu sakura di Atelier Bandung dan siap diserahkan ke kurir SiCepat.',
         sentAt: '2026-12-07T14:20:00.000Z',
@@ -307,7 +300,6 @@ export const SEED_ORDERS: Order[] = [
         id: 'wa-3',
         status: 'shipped',
         recipientMasked: '0812••••7890',
-        recipientRaw: '6281234567890',
         message:
           'Kabar baik! Pesanan KHR-2612-8841 telah dikirim via SiCepat BEST dengan nomor resi SCP-2612-7749102. Pantau perjalanan paket langsung di halaman Pesanan.',
         sentAt: '2026-12-08T10:05:00.000Z',
@@ -324,11 +316,6 @@ export const SEED_ORDERS: Order[] = [
     customerName: 'Ayu Prameswari',
     encryptedContact: 'AES256GCM::c2VjdXJlLWRlbW8tcGF5bG9hZC1lbmNyeXB0ZWQ=',
     encryptionIv: 'khrDemoIv96Bit02',
-    decryptedPreview: {
-      phone: '081234567890',
-      address: 'Jl. Kemang Raya No. 18, Jakarta Selatan',
-      postalCode: '12730',
-    },
     destinationCity: 'Jakarta Selatan, DKI Jakarta',
     courierName: 'JNE',
     courierService: 'JNE REG (Reguler)',
@@ -355,7 +342,6 @@ export const SEED_ORDERS: Order[] = [
         id: 'wa-4',
         status: 'delivered',
         recipientMasked: '0812••••7890',
-        recipientRaw: '6281234567890',
         message:
           'Pesanan KHR-2611-6219 telah diterima di tujuan. Semoga Hanami Peach A-Line Midi Dress menemani hari indahmu bersama Koharu Atelier.',
         sentAt: '2026-11-30T15:40:00.000Z',

@@ -5,8 +5,10 @@ import {
   buildWhatsAppNotification,
   calculateCartSummary,
   NEXT_ORDER_STATUS,
+  sanitizeCartItems,
   sanitizeIndonesianPhone,
 } from './cartAndOrder';
+import { SEED_PRODUCTS } from '../data/seedCatalog';
 
 test('calculateCartSummary computes subtotal, weight, and valid voucher discounts', () => {
   const summary = calculateCartSummary(
@@ -55,7 +57,69 @@ test('buildWhatsAppNotification formats real-time tracking message and masks pho
     paymentMethod: 'QRIS',
   });
   assert.equal(notif.recipientMasked, '0812••••7766');
+  assert.equal('recipientRaw' in notif, false);
   assert.ok(notif.message.includes('KHR-2612-1029'));
   assert.ok(notif.message.includes('SCP-2612-5551234'));
   assert.equal(NEXT_ORDER_STATUS.processing, 'shipped');
+});
+
+test('sanitizeCartItems rejects tampered prices, negative quantities, and unknown variants', () => {
+  const target = SEED_PRODUCTS[0];
+  const sanitized = sanitizeCartItems(
+    [
+      {
+        productId: target.id,
+        name: 'Hacked Cheap Item',
+        price: 1,
+        weightGrams: -500,
+        size: target.sizes[0],
+        colorName: 'Fake',
+        imageUrl: 'javascript:alert(1)',
+        quantity: 2,
+      },
+      {
+        productId: target.id,
+        size: 'NON_EXISTENT_SIZE',
+        quantity: 1,
+      },
+      {
+        productId: target.id,
+        size: target.sizes[0],
+        quantity: -5,
+      },
+      {
+        productId: 'unknown-product',
+        size: 'M',
+        quantity: 1,
+      },
+    ],
+    SEED_PRODUCTS
+  );
+
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].price, target.price);
+  assert.equal(sanitized[0].weightGrams, target.weightGrams);
+  assert.equal(sanitized[0].imageUrl, target.imageUrl);
+  assert.equal(sanitized[0].quantity, 2);
+});
+
+test('calculateCartSummary rejects expired vouchers', () => {
+  const summary = calculateCartSummary(
+    [
+      {
+        productId: 'p1',
+        name: 'Sakura Cardigan',
+        price: 349000,
+        weightGrams: 380,
+        size: 'M',
+        colorName: 'Sakura',
+        imageUrl: '/img.jpg',
+        quantity: 2,
+      },
+    ],
+    'SAKURA10',
+    Date.parse('2027-01-01T00:00:00.000Z')
+  );
+  assert.equal(summary.discountAmount, 0);
+  assert.equal(summary.appliedVoucherLabel, null);
 });

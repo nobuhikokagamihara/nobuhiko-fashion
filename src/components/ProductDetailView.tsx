@@ -297,6 +297,8 @@ export function ProductDetailView() {
                       src={modelImageUrl}
                       alt={`Thumbnail model ${product.name}`}
                       referrerPolicy="no-referrer"
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-auto object-contain object-bottom"
                     />
                   </div>
@@ -642,6 +644,8 @@ export function ProductDetailView() {
                         src={itemCutout || item.imageUrl}
                         alt={item.name}
                         referrerPolicy="no-referrer"
+                        loading="lazy"
+                        decoding="async"
                         className="relative h-full w-auto max-w-full object-contain object-bottom group-hover:-translate-y-1 transition-transform duration-200"
                       />
                     </div>

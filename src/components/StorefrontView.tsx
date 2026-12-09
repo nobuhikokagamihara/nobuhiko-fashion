@@ -32,6 +32,8 @@ function HeroLookbookImage({
       src={src}
       alt={alt}
       referrerPolicy="no-referrer"
+      decoding="async"
+      fetchPriority="high"
       onError={() => setFailed(true)}
       className={className}
     />

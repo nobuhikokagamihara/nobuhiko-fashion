@@ -21,6 +21,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
+import { apiRequest, exchangeFirebaseSession, resetExchangedSessionState } from '../lib/apiClient';
 import { SEED_CHAT_THREADS, SEED_ORDERS, SEED_PRODUCTS } from '../data/seedCatalog';
 import type {
   ActiveView,
@@ -45,6 +46,7 @@ import {
   buildWhatsAppNotification,
   calculateCartSummary,
   generateOrderNumber,
+  sanitizeCartItems,
 } from '../utils/cartAndOrder';
 import { normalizeSeasonalCollection, type SeasonalFilterValue } from '../utils/catalogFilter';
 import { decryptSensitivePayload, encryptSensitivePayload } from '../utils/encryption';
@@ -148,9 +150,12 @@ interface StoreContextValue {
   clearCart: () => void;
   placeOrder: (input: PlaceOrderInput) => Promise<Order>;
   updateOrderStatus: (orderId: string, newStatus: OrderStatus, trackingNumber?: string) => Promise<void>;
+  refundOrder: (orderId: string, reason: string, totpCode?: string) => Promise<void>;
   saveProduct: (productInput: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>, existingId?: string) => Promise<void>;
   deleteProduct: (productId: string) => Promise<void>;
   updateUserProfile: (displayName: string, pii: DecryptedPii) => Promise<void>;
+  exportPersonalData: () => Promise<Record<string, unknown>>;
+  erasePersonalData: () => Promise<void>;
   sendChatMessage: (text: string, asSeller?: boolean, targetThreadId?: string) => Promise<void>;
 }
 
@@ -180,7 +185,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>(() =>
     safeReadLocal(STORAGE_KEYS.PRODUCTS, SEED_PRODUCTS)
   );
-  const [cart, setCart] = useState<CartItem[]>(() => safeReadLocal(STORAGE_KEYS.CART, []));
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    sanitizeCartItems(safeReadLocal(STORAGE_KEYS.CART, []), safeReadLocal(STORAGE_KEYS.PRODUCTS, SEED_PRODUCTS))
+  );
   const [orders, setOrders] = useState<Order[]>(() =>
     safeReadLocal(STORAGE_KEYS.ORDERS, SEED_ORDERS)
   );
@@ -295,6 +302,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    setCart((prev) => {
+      const next = sanitizeCartItems(prev, products);
+      if (
+        next.length === prev.length &&
+        next.every(
+          (item, i) =>
+            item.productId === prev[i]?.productId &&
+            item.size === prev[i]?.size &&
+            item.quantity === prev[i]?.quantity &&
+            item.price === prev[i]?.price
+        )
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [products]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify(cart));
     } catch {
@@ -369,13 +395,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!firebaseUser) {
       try {
         localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products));
-        localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
-        localStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatThreads));
       } catch {
         // ignore
       }
     }
-  }, [firebaseUser, products, orders, chatThreads]);
+  }, [firebaseUser, products]);
 
   // Load public catalog from Firestore once on startup
   useEffect(() => {
@@ -450,16 +474,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const piiSnap = await getDoc(piiRef);
           if (piiSnap.exists()) {
             const d = piiSnap.data();
+            const rawIv = String(d.encryptionIv || '');
+            const [ivPart, saltPart] = rawIv.includes('.') ? rawIv.split('.') : [rawIv, undefined];
             encryptedSnapshot = {
               ciphertext: String(d.encryptedPayload || ''),
-              iv: String(d.encryptionIv || ''),
+              iv: ivPart,
               algorithm: 'AES-256-GCM',
               updatedAt: d.updatedAt?.toDate?.()?.toISOString?.() || new Date().toISOString(),
             };
             decryptedPii = await decryptSensitivePayload<DecryptedPii>(
               {
+                version: saltPart ? 2 : 1,
                 ciphertext: encryptedSnapshot.ciphertext,
-                iv: encryptedSnapshot.iv,
+                iv: ivPart,
+                salt: saltPart,
                 algorithm: 'AES-256-GCM',
               },
               user.uid
@@ -480,6 +508,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           pii: decryptedPii,
           encryptedSnapshot,
         });
+        void exchangeFirebaseSession();
       } else {
         setProfile(GUEST_PROFILE);
       }
@@ -565,23 +594,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const encrypted = await encryptSensitivePayload(initialPii, signedInUser.uid);
 
         if (signedInUser.emailVerified) {
-          await setDoc(
-            doc(db, 'users', signedInUser.uid),
-            {
+          const userRef = doc(db, 'users', signedInUser.uid);
+          const userSnap = await getDoc(userRef);
+          if (userSnap.exists()) {
+            await updateDoc(userRef, {
+              displayName: cleanName,
+              photoUrl: (signedInUser.photoURL || '').slice(0, 400),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(userRef, {
               uid: signedInUser.uid,
               displayName: cleanName,
               photoUrl: (signedInUser.photoURL || '').slice(0, 400),
               memberTier: 'Sakura Member',
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
+            });
+          }
           await setDoc(doc(db, 'users', signedInUser.uid, 'private', 'pii'), {
             uid: signedInUser.uid,
             encryptedPayload: encrypted.ciphertext,
-            encryptionIv: encrypted.iv,
-            encryptionAlgo: 'AES-256-GCM',
+            encryptionIv: encrypted.salt ? `${encrypted.iv}.${encrypted.salt}` : encrypted.iv,
+            encryptionAlgo: 'AES-256-GCM-V2',
             cityId: initialPii.cityId,
             updatedAt: serverTimestamp(),
           });
@@ -637,50 +672,87 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [pushToast]);
 
   const signOutUser = useCallback(async () => {
+    await apiRequest('/api/auth/logout', { method: 'POST' });
+    resetExchangedSessionState();
     await signOut(auth);
-    setOrders(safeReadLocal(STORAGE_KEYS.ORDERS, SEED_ORDERS));
-    pushToast('Berhasil Keluar', 'Anda telah keluar dari akun.', 'info');
+    setCart([]);
+    setWishlist([]);
+    setClaimedVouchers([]);
+    setActiveVoucherCodeState('');
+    setOrders(SEED_ORDERS);
+    setChatThreads(SEED_CHAT_THREADS);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.CART);
+      localStorage.removeItem(STORAGE_KEYS.ORDERS);
+      localStorage.removeItem(STORAGE_KEYS.CHATS);
+      localStorage.removeItem(STORAGE_KEYS.VOUCHERS);
+      localStorage.removeItem(STORAGE_KEYS.WISHLIST);
+      localStorage.removeItem('koharu_favorites_v1');
+    } catch {
+      // ignore
+    }
+    pushToast('Berhasil Keluar', 'Anda telah keluar dari akun dan data sesi dibersihkan.', 'info');
   }, [pushToast]);
 
   const addToCart = useCallback(
     (product: Product, size: string, quantity = 1) => {
+      const authProduct = products.find((p) => p.id === product.id) || product;
+      if (authProduct.stock <= 0 || !authProduct.sizes.includes(size)) {
+        pushToast('Stok Tidak Tersedia', 'Ukuran atau stok busana ini sedang tidak tersedia.', 'info');
+        return;
+      }
+      const safeAddQty = Math.min(20, authProduct.stock, Math.max(1, Math.floor(quantity)));
       setCart((prev) => {
-        const idx = prev.findIndex((i) => i.productId === product.id && i.size === size);
+        const idx = prev.findIndex((i) => i.productId === authProduct.id && i.size === size);
         if (idx >= 0) {
           const next = [...prev];
-          next[idx] = { ...next[idx], quantity: next[idx].quantity + quantity };
+          const updatedQty = Math.min(20, authProduct.stock, next[idx].quantity + safeAddQty);
+          next[idx] = {
+            ...next[idx],
+            price: authProduct.price,
+            weightGrams: authProduct.weightGrams,
+            quantity: updatedQty,
+          };
           return next;
         }
         return [
           ...prev,
           {
-            productId: product.id,
-            name: product.name,
-            price: product.price,
-            weightGrams: product.weightGrams,
+            productId: authProduct.id,
+            name: authProduct.name,
+            price: authProduct.price,
+            weightGrams: authProduct.weightGrams,
             size,
-            colorName: product.colorName,
-            imageUrl: product.imageUrl,
-            quantity,
+            colorName: authProduct.colorName,
+            imageUrl: authProduct.imageUrl,
+            quantity: safeAddQty,
           },
         ];
       });
-      pushToast('Ditambahkan ke Keranjang', `${product.name} (Ukuran ${size}) siap di keranjang.`, 'success');
+      pushToast('Ditambahkan ke Keranjang', `${authProduct.name} (Ukuran ${size}) siap di keranjang.`, 'success');
     },
-    [pushToast]
+    [products, pushToast]
   );
 
-  const updateCartQuantity = useCallback((productId: string, size: string, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((item) =>
-          item.productId === productId && item.size === size
-            ? { ...item, quantity: item.quantity + delta }
-            : item
-        )
-        .filter((item) => item.quantity > 0)
-    );
-  }, []);
+  const updateCartQuantity = useCallback(
+    (productId: string, size: string, delta: number) => {
+      const safeDelta = Math.trunc(delta);
+      if (!safeDelta) return;
+      const authProduct = products.find((p) => p.id === productId);
+      const maxAllowed = authProduct ? Math.min(20, Math.max(1, authProduct.stock)) : 20;
+
+      setCart((prev) =>
+        prev
+          .map((item) =>
+            item.productId === productId && item.size === size
+              ? { ...item, quantity: Math.min(maxAllowed, item.quantity + safeDelta) }
+              : item
+          )
+          .filter((item) => item.quantity > 0)
+      );
+    },
+    [products]
+  );
 
   const removeFromCart = useCallback((productId: string, size: string) => {
     setCart((prev) => prev.filter((item) => !(item.productId === productId && item.size === size)));
@@ -690,7 +762,76 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const placeOrder = useCallback(
     async (input: PlaceOrderInput): Promise<Order> => {
-      const summary = calculateCartSummary(cart, input.voucherCode);
+      const sanitizedCart = sanitizeCartItems(cart, products);
+      if (sanitizedCart.length === 0) {
+        throw new Error('Keranjang kosong atau stok item tidak tersedia.');
+      }
+
+      // Attempt authoritative server-side checkout when authenticated & backend is online
+      if (firebaseUser && firebaseUser.emailVerified) {
+        const idempotencyKey = `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        const apiRes = await apiRequest<{ order: Order; paymentIntent: { intentId: string } }>(
+          '/api/orders',
+          {
+            method: 'POST',
+            extraHeaders: { 'Idempotency-Key': idempotencyKey },
+            body: {
+              customerName: input.customerName.trim().slice(0, 100),
+              phone: input.phone.trim(),
+              address: input.address.trim(),
+              postalCode: input.postalCode.trim() || '40135',
+              cityId: input.cityId,
+              courierRateId: input.shippingRate.id,
+              paymentMethod: input.paymentMethod,
+              voucherCode: input.voucherCode || undefined,
+              items: sanitizedCart.map((c) => ({
+                productId: c.productId,
+                size: c.size,
+                quantity: c.quantity,
+              })),
+            },
+          }
+        );
+
+        if (apiRes.ok) {
+          let finalizedOrder = apiRes.data.order;
+          // In sandbox mode, route confirmation through signed webhook verification pipeline
+          const sandboxRes = await apiRequest<{ order: Order }>('/api/payments/sandbox-confirm', {
+            method: 'POST',
+            body: { intentId: apiRes.data.paymentIntent.intentId },
+          });
+          if (sandboxRes.ok) {
+            finalizedOrder = sandboxRes.data.order;
+          }
+
+          setOrders((prev) => [finalizedOrder, ...prev.filter((o) => o.id !== finalizedOrder.id)]);
+          setProducts((prev) =>
+            prev.map((p) => {
+              const orderedQty = sanitizedCart
+                .filter((c) => c.productId === p.id)
+                .reduce((acc, c) => acc + c.quantity, 0);
+              return orderedQty > 0 ? { ...p, stock: Math.max(0, p.stock - orderedQty) } : p;
+            })
+          );
+          setCart([]);
+
+          const firstLog = finalizedOrder.whatsappLogs[0];
+          pushToast(
+            'Pesanan Tercatat Aman',
+            `Pesanan ${finalizedOrder.orderNumber} telah diproses (${firstLog?.recipientMasked || 'WhatsApp'}).`,
+            'whatsapp'
+          );
+          return finalizedOrder;
+        }
+
+        if ('error' in apiRes && !apiRes.unavailable) {
+          throw new Error(apiRes.error);
+        }
+      }
+
+      // Fallback when running in standalone static/demo mode without backend server:
+      // Authoritative Firestore rules restrict client creation strictly to pending_payment / menunggu.
+      const summary = calculateCartSummary(sanitizedCart, input.voucherCode);
       const city = getCityById(input.cityId);
       const destinationCity = city ? `${city.name}, ${city.province}` : 'Kota Bandung, Jawa Barat';
       const orderNumber = generateOrderNumber();
@@ -707,11 +848,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ownerId
       );
 
+      const initialStatus: OrderStatus =
+        firebaseUser && firebaseUser.emailVerified ? 'pending_payment' : 'pending_payment';
+
       const initialWaLog = buildWhatsAppNotification({
         orderNumber,
         customerName: input.customerName,
         phone: input.phone,
-        status: 'paid',
+        status: initialStatus,
         totalAmount,
         courierName: input.shippingRate.courierName,
         courierService: input.shippingRate.service,
@@ -727,11 +871,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         customerName: input.customerName.trim().slice(0, 100),
         encryptedContact: encrypted.ciphertext,
         encryptionIv: encrypted.iv,
-        decryptedPreview: {
-          phone: input.phone,
-          address: input.address,
-          postalCode: input.postalCode,
-        },
         destinationCity,
         courierName: input.shippingRate.courierName,
         courierService: input.shippingRate.service,
@@ -741,10 +880,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         totalAmount,
         totalWeightGrams: Math.max(50, summary.totalWeightGrams),
         paymentMethod: input.paymentMethod,
-        paymentStatus: 'terverifikasi',
-        orderStatus: 'paid',
+        paymentStatus: 'menunggu',
+        orderStatus: initialStatus,
         trackingNumber: '',
-        items: cart.slice(0, 20).map((item) => ({
+        items: sanitizedCart.slice(0, 20).map((item) => ({
           productId: item.productId,
           name: item.name,
           size: item.size,
@@ -790,7 +929,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setOrders((prev) => [newOrder, ...prev]);
       setProducts((prev) =>
         prev.map((p) => {
-          const orderedQty = cart
+          const orderedQty = sanitizedCart
             .filter((c) => c.productId === p.id)
             .reduce((acc, c) => acc + c.quantity, 0);
           return orderedQty > 0 ? { ...p, stock: Math.max(0, p.stock - orderedQty) } : p;
@@ -799,14 +938,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setCart([]);
 
       pushToast(
-        'Pesan WhatsApp Terkirim',
-        `Konfirmasi pesanan ${orderNumber} telah dikirim ke ${initialWaLog.recipientMasked}.`,
+        'Pesanan Menunggu Pembayaran',
+        `Pesanan ${orderNumber} tercatat. Konfirmasi ke ${initialWaLog.recipientMasked} menunggu verifikasi pembayaran server.`,
         'whatsapp'
       );
 
       return newOrder;
     },
-    [cart, firebaseUser, profile.uid, pushToast]
+    [cart, firebaseUser, products, profile.uid, pushToast]
   );
 
   const updateOrderStatus = useCallback(
@@ -822,6 +961,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (firebaseUser && firebaseUser.emailVerified) {
+        const apiRes = await apiRequest<{ order: Order }>(`/api/orders/${orderId}/status`, {
+          method: 'PATCH',
+          body: { orderStatus: newStatus, trackingNumber: explicitTracking },
+        });
+        if (apiRes.ok) {
+          setOrders((prev) => prev.map((o) => (o.id === orderId ? apiRes.data.order : o)));
+          pushToast(
+            'Status Pesanan Diperbarui',
+            `Status pesanan ${target.orderNumber} diperbarui secara aman di server.`,
+            'whatsapp'
+          );
+          return;
+        }
+        if ('error' in apiRes && !apiRes.unavailable) {
+          pushToast('Gagal Memperbarui Status', apiRes.error, 'info');
+          return;
+        }
+      }
+
       const courierCodeMap: Record<string, ShippingRate['courierCode']> = {
         JNE: 'JNE',
         'J&T Express': 'JNT',
@@ -831,11 +990,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         Paxel: 'PAXEL',
       };
       const resolvedTracking =
-        explicitTracking?.trim() ||
-        target.trackingNumber ||
-        (newStatus === 'shipped'
-          ? generateTrackingNumber(courierCodeMap[target.courierName] || 'JNE')
-          : '');
+        isOwnerAdmin
+          ? explicitTracking?.trim() ||
+            target.trackingNumber ||
+            (newStatus === 'shipped'
+              ? generateTrackingNumber(courierCodeMap[target.courierName] || 'JNE')
+              : '')
+          : target.trackingNumber;
 
       const phoneForWa = target.decryptedPreview?.phone || profile.pii.whatsapp || '081234567890';
       const waEntry: WhatsAppNotification = buildWhatsAppNotification({
@@ -856,13 +1017,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (firebaseUser && firebaseUser.emailVerified) {
         const path = `orders/${orderId}`;
         try {
-          await updateDoc(doc(db, 'orders', orderId), {
-            orderStatus: newStatus,
-            paymentStatus: nextPaymentStatus,
-            trackingNumber: resolvedTracking,
-            whatsappLogs: updatedLogs,
-            updatedAt: serverTimestamp(),
-          });
+          if (isOwnerAdmin) {
+            await updateDoc(doc(db, 'orders', orderId), {
+              orderStatus: newStatus,
+              paymentStatus: nextPaymentStatus,
+              trackingNumber: resolvedTracking,
+              whatsappLogs: updatedLogs,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            // Hardened Firestore rules prohibit customers from mutating whatsappLogs/paymentStatus
+            await updateDoc(doc(db, 'orders', orderId), {
+              orderStatus: newStatus,
+              updatedAt: serverTimestamp(),
+            });
+          }
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, path);
         }
@@ -874,9 +1043,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? {
                 ...o,
                 orderStatus: newStatus,
-                paymentStatus: nextPaymentStatus,
+                paymentStatus: isOwnerAdmin ? nextPaymentStatus : o.paymentStatus,
                 trackingNumber: resolvedTracking,
-                whatsappLogs: updatedLogs,
+                whatsappLogs: isOwnerAdmin ? updatedLogs : o.whatsappLogs,
                 updatedAt: new Date().toISOString(),
               }
             : o
@@ -884,12 +1053,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       );
 
       pushToast(
-        'Pesan WhatsApp Terkirim',
-        `Status pesanan ${target.orderNumber} diperbarui dan dikabarkan ke ${waEntry.recipientMasked}.`,
+        'Status Pesanan Diperbarui',
+        `Status pesanan ${target.orderNumber} diperbarui (${waEntry.recipientMasked}).`,
         'whatsapp'
       );
     },
     [firebaseUser, isOwnerAdmin, orders, profile.pii.whatsapp, pushToast]
+  );
+
+  const refundOrder = useCallback(
+    async (orderId: string, reason: string, totpCode?: string) => {
+      if (!isOwnerAdmin) {
+        pushToast('Akses Ditolak', 'Hanya pemilik toko yang dapat memproses refund.', 'info');
+        return;
+      }
+      const headers: Record<string, string> = {};
+      if (totpCode?.trim()) {
+        headers['X-Admin-Totp'] = totpCode.trim();
+      }
+      const apiRes = await apiRequest<{ order: Order }>(`/api/orders/${orderId}/refund`, {
+        method: 'POST',
+        extraHeaders: headers,
+        body: { reason: reason.trim() || 'Permintaan refund pemilik toko' },
+      });
+      if (apiRes.ok) {
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? apiRes.data.order : o)));
+        pushToast('Refund Diproses', `Pesanan ${apiRes.data.order.orderNumber} telah di-refund.`, 'info');
+        return;
+      }
+      if ('error' in apiRes && !apiRes.unavailable) {
+        pushToast('Refund Ditolak', apiRes.error, 'info');
+        return;
+      }
+      await updateOrderStatus(orderId, 'cancelled');
+    },
+    [isOwnerAdmin, pushToast, updateOrderStatus]
   );
 
   const saveProduct = useCallback(
@@ -930,7 +1128,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updatedAt: nowIso,
       };
 
-      if (firebaseUser) {
+      if (firebaseUser && firebaseUser.emailVerified) {
+        const apiRes = await apiRequest<{ product: Product }>(
+          existing ? `/api/products/${id}` : '/api/products',
+          {
+            method: existing ? 'PUT' : 'POST',
+            body: cleanProduct,
+          }
+        );
+        if ('error' in apiRes && !apiRes.unavailable) {
+          pushToast('Gagal Menyimpan Produk', apiRes.error, 'info');
+          return;
+        }
         const path = `products/${id}`;
         try {
           if (existing) {
@@ -994,7 +1203,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         pushToast('Akses Ditolak', 'Hanya pemilik toko yang dapat menghapus produk.', 'info');
         return;
       }
-      if (firebaseUser) {
+      if (firebaseUser && firebaseUser.emailVerified) {
+        const apiRes = await apiRequest<{ deleted: boolean }>(`/api/products/${productId}`, {
+          method: 'DELETE',
+        });
+        if ('error' in apiRes && !apiRes.unavailable) {
+          pushToast('Gagal Menghapus Produk', apiRes.error, 'info');
+          return;
+        }
         const path = `products/${productId}`;
         try {
           await deleteDoc(doc(db, 'products', productId));
@@ -1016,26 +1232,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const updatedAt = new Date().toISOString();
 
       if (firebaseUser.emailVerified) {
+        await apiRequest('/api/profile/pii', {
+          method: 'PUT',
+          body: {
+            displayName: cleanName,
+            whatsapp: pii.whatsapp,
+            address: pii.address,
+            postalCode: pii.postalCode,
+            cityId: pii.cityId,
+            notes: pii.notes,
+          },
+        });
+
         const pubPath = `users/${firebaseUser.uid}`;
         const piiPath = `users/${firebaseUser.uid}/private/pii`;
         try {
-          await setDoc(
-            doc(db, 'users', firebaseUser.uid),
-            {
+          const pubRef = doc(db, 'users', firebaseUser.uid);
+          const pubSnap = await getDoc(pubRef);
+          if (pubSnap.exists()) {
+            await updateDoc(pubRef, {
+              displayName: cleanName,
+              photoUrl: (firebaseUser.photoURL || '').slice(0, 400),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(pubRef, {
               uid: firebaseUser.uid,
               displayName: cleanName,
               photoUrl: (firebaseUser.photoURL || '').slice(0, 400),
-              memberTier: profile.memberTier,
+              memberTier: 'Sakura Member',
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
+            });
+          }
           await setDoc(doc(db, 'users', firebaseUser.uid, 'private', 'pii'), {
             uid: firebaseUser.uid,
             encryptedPayload: encrypted.ciphertext,
-            encryptionIv: encrypted.iv,
-            encryptionAlgo: 'AES-256-GCM',
+            encryptionIv: encrypted.salt ? `${encrypted.iv}.${encrypted.salt}` : encrypted.iv,
+            encryptionAlgo: 'AES-256-GCM-V2',
             cityId: pii.cityId,
             updatedAt: serverTimestamp(),
           });
@@ -1062,8 +1296,52 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         'success'
       );
     },
-    [firebaseUser, profile.memberTier, pushToast]
+    [firebaseUser, pushToast]
   );
+
+  const exportPersonalData = useCallback(async (): Promise<Record<string, unknown>> => {
+    if (!firebaseUser) {
+      throw new Error('Silakan masuk terlebih dahulu untuk mengekspor data pribadi.');
+    }
+    const apiRes = await apiRequest<Record<string, unknown>>('/api/privacy/export');
+    if (apiRes.ok) {
+      return apiRes.data;
+    }
+    return {
+      exportedAt: new Date().toISOString(),
+      regulation: 'UU No. 27 Tahun 2022 (Pelindungan Data Pribadi)',
+      profile: {
+        uid: profile.uid,
+        displayName: profile.displayName,
+        email: profile.email,
+        memberTier: profile.memberTier,
+        pii: profile.pii,
+      },
+      orders: orders.filter((o) => o.userId === firebaseUser.uid),
+    };
+  }, [firebaseUser, orders, profile]);
+
+  const erasePersonalData = useCallback(async () => {
+    if (!firebaseUser) return;
+    await apiRequest('/api/privacy/erase', { method: 'DELETE' });
+    if (firebaseUser.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'users', firebaseUser.uid, 'private', 'pii'));
+      } catch {
+        // Ignore if document does not exist
+      }
+    }
+    setProfile((prev) => ({
+      ...prev,
+      pii: EMPTY_PII,
+      encryptedSnapshot: undefined,
+    }));
+    pushToast(
+      'Data Pribadi Dihapus',
+      'Alamat dan nomor WhatsApp terenkripsi Anda telah dihapus sesuai hak subjek data UU PDP.',
+      'info'
+    );
+  }, [firebaseUser, pushToast]);
 
   const sendChatMessage = useCallback(
     async (text: string, asSeller = false, targetThreadId?: string) => {
@@ -1196,9 +1474,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       clearCart,
       placeOrder,
       updateOrderStatus,
+      refundOrder,
       saveProduct,
       deleteProduct,
       updateUserProfile,
+      exportPersonalData,
+      erasePersonalData,
       sendChatMessage,
     }),
     [
@@ -1242,9 +1523,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       clearCart,
       placeOrder,
       updateOrderStatus,
+      refundOrder,
       saveProduct,
       deleteProduct,
       updateUserProfile,
+      exportPersonalData,
+      erasePersonalData,
       sendChatMessage,
     ]
   );

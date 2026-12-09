@@ -441,7 +441,10 @@ export function OrderHistoryView() {
                             </div>
                             <p className="text-xs text-[#2D2226] leading-relaxed">{log.message}</p>
                             <a
-                              href={buildSafeWhatsAppUrl(log.recipientRaw || '', log.message)}
+                              href={buildSafeWhatsAppUrl(
+                                activeOrder.decryptedPreview?.phone || '',
+                                log.message
+                              )}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 text-[11px] font-medium text-[#3E6B53] hover:underline"

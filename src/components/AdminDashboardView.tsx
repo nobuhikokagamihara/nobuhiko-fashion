@@ -53,6 +53,7 @@ export function AdminDashboardView() {
     saveProduct,
     deleteProduct,
     updateOrderStatus,
+    refundOrder,
     sendChatMessage,
   } = useStore();
 
@@ -298,22 +299,36 @@ export function AdminDashboardView() {
                         </p>
                       </td>
                       <td className="py-4 px-5 text-right whitespace-nowrap">
-                        {nextStatus ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void updateOrderStatus(order.id, nextStatus, draftTracking)
-                            }
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#A63F5B] hover:bg-[#8E334C] rounded-xl transition-colors cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>
-                              Ke {ORDER_STATUS_META[nextStatus as OrderStatus].shortLabel} + WA
-                            </span>
-                          </button>
-                        ) : (
-                          <span className="text-xs font-medium text-[#3E6B53]">Selesai</span>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-2">
+                          {nextStatus ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateOrderStatus(order.id, nextStatus, draftTracking)
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#A63F5B] hover:bg-[#8E334C] rounded-xl transition-colors cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                Ke {ORDER_STATUS_META[nextStatus as OrderStatus].shortLabel} + WA
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="text-xs font-medium text-[#3E6B53]">Selesai</span>
+                          )}
+                          {order.paymentStatus === 'terverifikasi' &&
+                            (order.orderStatus === 'paid' || order.orderStatus === 'processing') && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void refundOrder(order.id, 'Refund disetujui pemilik toko')
+                                }
+                                className="px-2.5 py-2 text-xs font-medium text-[#A63F5B] bg-[#FDF2F4] hover:bg-[#F8E5EA] rounded-xl transition-colors cursor-pointer"
+                              >
+                                Refund
+                              </button>
+                            )}
+                        </div>
                       </td>
                     </tr>
                   );

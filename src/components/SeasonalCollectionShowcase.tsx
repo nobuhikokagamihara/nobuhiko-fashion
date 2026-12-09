@@ -95,6 +95,8 @@ function ShowcaseBackdrop({
       src={src}
       alt={alt}
       referrerPolicy="no-referrer"
+      loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className={`absolute inset-0 w-full h-full object-cover ${imagePosition} transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
         active ? 'scale-[1.01]' : 'group-hover:scale-[1.06]'

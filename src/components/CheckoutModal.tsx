@@ -171,6 +171,11 @@ export function CheckoutModal() {
       setErrorMsg('Mohon lengkapi alamat pengiriman Anda.');
       return;
     }
+    const cleanPostal = (postalCode.trim() || '40135').replace(/\D/g, '');
+    if (!/^\d{5}$/.test(cleanPostal)) {
+      setErrorMsg('Kode pos harus terdiri dari 5 digit angka.');
+      return;
+    }
     if (paymentMethod === 'Kartu Kredit Terenkripsi' && cardLastFour.replace(/\D/g, '').length < 4) {
       setErrorMsg('Mohon masukkan 4 digit terakhir kartu Anda untuk konfirmasi.');
       return;
@@ -182,7 +187,7 @@ export function CheckoutModal() {
         customerName: customerName.trim(),
         phone: phone.trim(),
         address: address.trim(),
-        postalCode: postalCode.trim() || '40135',
+        postalCode: cleanPostal,
         cityId,
         shippingRate: activeRate,
         paymentMethod,
@@ -190,8 +195,11 @@ export function CheckoutModal() {
       });
       setCompletedOrder(order);
     } catch (err) {
-      console.error(err);
-      setErrorMsg('Gagal memproses pesanan. Mohon periksa koneksi dan coba kembali.');
+      const msg =
+        err instanceof Error && err.message && !err.message.includes('{')
+          ? err.message
+          : 'Gagal memproses pesanan. Mohon periksa koneksi dan coba kembali.';
+      setErrorMsg(msg);
     } finally {
       setSubmitting(false);
     }
@@ -274,7 +282,7 @@ export function CheckoutModal() {
                     </p>
                     <a
                       href={buildSafeWhatsAppUrl(
-                        completedOrder.whatsappLogs[0].recipientRaw || '',
+                        completedOrder.decryptedPreview?.phone || '',
                         completedOrder.whatsappLogs[0].message
                       )}
                       target="_blank"

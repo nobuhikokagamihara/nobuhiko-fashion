@@ -125,6 +125,8 @@ export function CartDrawer() {
                       src={item.imageUrl}
                       alt={item.name}
                       referrerPolicy="no-referrer"
+                      loading="lazy"
+                      decoding="async"
                       className="w-20 h-20 rounded-xl object-cover bg-[#FDF2F4] border border-[#EFE0E4] shrink-0"
                     />
                     <div className="flex-1 min-w-0 flex flex-col justify-between">

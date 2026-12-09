@@ -34,3 +34,20 @@ test('firestore.rules validates all blueprint collections and Master Gate on cha
   assert.match(rules, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rules, /affectedKeys\(\)\.hasOnly\(/);
 });
+
+test('firestore.rules blocks client self-approval of paid orders and enforces state transitions', () => {
+  assert.match(rules, /incoming\(\)\.orderStatus == 'pending_payment'/);
+  assert.match(rules, /incoming\(\)\.paymentStatus == 'menunggu'/);
+  assert.match(rules, /incoming\(\)\.trackingNumber == ''/);
+  assert.doesNotMatch(rules, /incoming\(\)\.orderStatus in \['pending_payment', 'paid'\]/);
+  assert.match(rules, /isValidAdminOrderTransition\(/);
+  assert.match(rules, /incoming\(\)\.items == existing\(\)\.items/);
+});
+
+test('firestore.rules prevents customers from mutating whatsappLogs and enforces safe image URLs', () => {
+  assert.match(rules, /isSafeImageUrl\(/);
+  assert.match(rules, /isValidOrderItem\(/);
+  assert.match(rules, /incoming\(\)\.orderStatus == 'delivered'[\s\S]*affectedKeys\(\)\.hasOnly\(\['orderStatus', 'updatedAt'\]\)/);
+  assert.match(rules, /match \/auditLogs\/\{logId\}/);
+  assert.match(rules, /match \/paymentLedger\/\{txId\}/);
+});

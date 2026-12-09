@@ -1,0 +1,66 @@
+name: Koharu Atelier Security & QA Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  security-gate:
+    name: SAST, SCA, Secret Scan & Security Regression Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: TypeScript static type check (SAST)
+        run: npm run lint
+
+      - name: ESLint & Firebase Security Rules lint (SAST)
+        run: npx eslint firestore.rules
+
+      - name: Software Composition Analysis (SCA - High/Critical Gate)
+        run: npm audit --audit-level=high
+
+      - name: Generate CycloneDX/NPM SBOM snapshot
+        run: npm sbom --sbom-format=cyclonedx > sbom.cdx.json
+
+      - name: Secret pattern scan (Working tree)
+        run: |
+          if grep -rnE "(AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|sk_live_[0-9a-zA-Z]{20,}|xoxb-[0-9A-Za-z-]{20,})" src/ server/ index.html; then
+            echo "ERROR: Potential hardcoded secret detected!"
+            exit 1
+          fi
+
+      - name: Run unit & security regression tests
+        run: npm test
+
+      - name: Verify production frontend & server builds
+        run: npm run build && npm run build:server
+
+      - name: Enforce entry JS bundle size budget (<= 150 kB raw)
+        run: |
+          node -e "
+            const fs = require('fs');
+            const files = fs.readdirSync('dist/assets').filter(f => /^index-.*\.js$/.test(f));
+            if (!files.length) throw new Error('Missing entry JS bundle');
+            const sz = fs.statSync('dist/assets/' + files[0]).size;
+            console.log('Entry JS bundle:', files[0], sz, 'bytes');
+            if (sz > 153600) throw new Error('Entry JS bundle exceeds 150 kB budget: ' + sz);
+          "

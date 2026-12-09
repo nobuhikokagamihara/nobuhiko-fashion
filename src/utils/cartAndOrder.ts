@@ -1,9 +1,27 @@
-import type { CartItem, OrderStatus, WhatsAppNotification } from '../types/store';
+import type { CartItem, OrderStatus, Product, WhatsAppNotification } from '../types/store';
 
-export const VOUCHER_CODES: Record<string, { percent: number; label: string; minSubtotal: number }> = {
-  SAKURA10: { percent: 10, label: 'Diskon Musim Sakura 10%', minSubtotal: 250000 },
-  KOHARU15: { percent: 15, label: 'Diskon Pelanggan Baru 15%', minSubtotal: 450000 },
-  HANAMI20: { percent: 20, label: 'Diskon Spesial Hanami 20%', minSubtotal: 600000 },
+export const VOUCHER_CODES: Record<
+  string,
+  { percent: number; label: string; minSubtotal: number; expiresAt: string }
+> = {
+  SAKURA10: {
+    percent: 10,
+    label: 'Diskon Musim Sakura 10%',
+    minSubtotal: 250000,
+    expiresAt: '2026-12-31T23:59:59.000Z',
+  },
+  KOHARU15: {
+    percent: 15,
+    label: 'Diskon Pelanggan Baru 15%',
+    minSubtotal: 450000,
+    expiresAt: '2026-12-31T23:59:59.000Z',
+  },
+  HANAMI20: {
+    percent: 20,
+    label: 'Diskon Spesial Hanami 20%',
+    minSubtotal: 600000,
+    expiresAt: '2026-12-31T23:59:59.000Z',
+  },
 };
 
 export function formatRupiah(amount: number): string {
@@ -14,17 +32,80 @@ export function formatRupiah(amount: number): string {
   }).format(Math.round(amount));
 }
 
-export function calculateCartSummary(items: CartItem[], voucherCode?: string) {
-  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const totalWeightGrams = items.reduce((sum, item) => sum + item.weightGrams * item.quantity, 0);
-  const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
+/**
+ * Sanitizes and rebinds browser-stored cart items against authoritative catalog prices,
+ * weights, available variants, and positive integer stock bounds.
+ */
+export function sanitizeCartItems(rawItems: unknown, catalog: Product[]): CartItem[] {
+  if (!Array.isArray(rawItems)) return [];
+  const catalogById = new Map(catalog.map((p) => [p.id, p]));
+  const merged = new Map<string, CartItem>();
+
+  for (const raw of rawItems.slice(0, 20)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Partial<CartItem>;
+    if (typeof item.productId !== 'string' || typeof item.size !== 'string') continue;
+
+    const product = catalogById.get(item.productId);
+    if (!product || product.stock <= 0) continue;
+    if (!product.sizes.includes(item.size)) continue;
+
+    const parsedQty = Math.floor(Number(item.quantity));
+    if (!Number.isFinite(parsedQty) || parsedQty < 1) continue;
+
+    const key = `${product.id}::${item.size}`;
+    const existingQty = merged.get(key)?.quantity || 0;
+    const clampedQty = Math.min(20, product.stock, existingQty + parsedQty);
+    if (clampedQty < 1) continue;
+
+    merged.set(key, {
+      productId: product.id,
+      name: product.name,
+      price: product.price,
+      weightGrams: product.weightGrams,
+      size: item.size,
+      colorName: product.colorName,
+      imageUrl: product.imageUrl,
+      quantity: clampedQty,
+    });
+  }
+
+  return Array.from(merged.values());
+}
+
+export function calculateCartSummary(
+  items: CartItem[],
+  voucherCode?: string,
+  nowMs = Date.now()
+) {
+  const safeItems = items.filter(
+    (item) =>
+      Number.isFinite(item.price) &&
+      item.price >= 0 &&
+      Number.isFinite(item.weightGrams) &&
+      item.weightGrams >= 0 &&
+      Number.isInteger(item.quantity) &&
+      item.quantity >= 1 &&
+      item.quantity <= 20
+  );
+
+  const subtotal = safeItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const totalWeightGrams = safeItems.reduce(
+    (sum, item) => sum + item.weightGrams * item.quantity,
+    0
+  );
+  const totalItems = safeItems.reduce((sum, item) => sum + item.quantity, 0);
 
   let discountAmount = 0;
   let appliedVoucherLabel: string | null = null;
   const normalizedCode = (voucherCode || '').trim().toUpperCase();
   const voucher = normalizedCode ? VOUCHER_CODES[normalizedCode] : undefined;
 
-  if (voucher && subtotal >= voucher.minSubtotal) {
+  if (
+    voucher &&
+    nowMs <= Date.parse(voucher.expiresAt) &&
+    subtotal >= voucher.minSubtotal
+  ) {
     discountAmount = Math.round((subtotal * voucher.percent) / 100);
     appliedVoucherLabel = voucher.label;
   }
@@ -117,7 +198,6 @@ export function buildWhatsAppNotification(params: {
   trackingNumber: string;
   paymentMethod: string;
 }): WhatsAppNotification {
-  const sanitized = sanitizeIndonesianPhone(params.phone);
   const masked = maskPhoneNumber(params.phone);
   const formattedTotal = formatRupiah(params.totalAmount);
 
@@ -134,7 +214,6 @@ export function buildWhatsAppNotification(params: {
     id: `wa-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     status: params.status,
     recipientMasked: masked,
-    recipientRaw: sanitized,
     message: templates[params.status],
     sentAt: new Date().toISOString(),
     channel: 'WhatsApp Cloud Auto',
@@ -154,6 +233,12 @@ export function buildSafeWhatsAppUrl(rawPhone: string, message: string): string 
 }
 
 export function generateOrderNumber(): string {
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+    const arr = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(arr);
+    const suffix = 1000 + (arr[0] % 9000);
+    return `KHR-2612-${suffix}`;
+  }
   const suffix = Math.floor(1000 + Math.random() * 9000);
   return `KHR-2612-${suffix}`;
 }

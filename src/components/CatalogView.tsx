@@ -70,10 +70,12 @@ function EditorialImage({
   src,
   alt,
   className,
+  priority = false,
 }: {
   src: string;
   alt: string;
   className?: string;
+  priority?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -91,6 +93,9 @@ function EditorialImage({
       src={src}
       alt={alt}
       referrerPolicy="no-referrer"
+      loading={priority ? 'eager' : 'lazy'}
+      decoding="async"
+      fetchPriority={priority ? 'high' : undefined}
       onError={() => setFailed(true)}
       className={className}
     />
@@ -595,6 +600,7 @@ export function CatalogView() {
                     <EditorialImage
                       src={getProductModelImageUrl(item)}
                       alt={`Model mengenakan ${item.name}`}
+                      priority={isFocal}
                       className={`relative w-full h-full object-contain object-bottom select-none transition-transform duration-300 ${
                         isFocal
                           ? 'drop-shadow-[0_14px_24px_rgba(45,34,38,0.10)] group-hover:scale-[1.015]'
@@ -651,6 +657,7 @@ export function CatalogView() {
                     <EditorialImage
                       src={getProductModelImageUrl(item)}
                       alt={`Model mengenakan ${item.name}`}
+                      priority={isFocal}
                       className={`relative w-full h-full object-contain object-bottom select-none ${
                         isFocal ? 'drop-shadow-[0_12px_20px_rgba(45,34,38,0.10)]' : ''
                       }`}

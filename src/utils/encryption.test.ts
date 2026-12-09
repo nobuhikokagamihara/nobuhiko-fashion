@@ -23,7 +23,19 @@ test('AES-256-GCM encryption round-trips sensitive PII with distinct random IVs'
 
 test('AES-256-GCM rejects decryption with wrong user key seed or tampered ciphertext', async () => {
   const enc = await encryptSensitivePayload({ secret: 'tok-991' }, 'user-a');
+  assert.equal(enc.version, 2);
+  assert.ok(enc.salt && enc.salt.length >= 16);
+
   await assert.rejects(async () => {
     await decryptSensitivePayload(enc, 'user-b');
+  });
+
+  // Tampering with ciphertext must fail GCM authentication tag verification
+  const tamperedCipher = {
+    ...enc,
+    ciphertext: enc.ciphertext.slice(0, -4) + 'AAAA',
+  };
+  await assert.rejects(async () => {
+    await decryptSensitivePayload(tamperedCipher, 'user-a');
   });
 });
